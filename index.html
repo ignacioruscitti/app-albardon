@@ -338,6 +338,7 @@
         <button onclick="filtrarBarriles('VACIO')" class="px-3 py-1.5 rounded-lg bg-slate-900 text-slate-400 hover:text-slate-200 border border-slate-800">Vacíos</button>
         <button onclick="filtrarBarriles('LLENO_FABRICA')" class="px-3 py-1.5 rounded-lg bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">Llenos en Fábrica</button>
         <button onclick="filtrarBarriles('EN_CLIENTE')" class="px-3 py-1.5 rounded-lg bg-blue-500/10 text-blue-400 border border-blue-500/20">En Cliente</button>
+        <div class="relative w-full sm:w-64 sm:ml-auto"><i class="fa-solid fa-magnifying-glass absolute left-2.5 top-2.5 text-slate-500"></i><input type="search" id="buscar-barril" oninput="renderBarriles()" placeholder="Buscar por número de barril..." class="w-full bg-slate-900 border border-slate-700 rounded-lg pl-8 pr-2 py-2 text-xs"></div>
     </div>
     <div id="grilla-barriles" class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4"></div>
 </section>
@@ -414,7 +415,8 @@
         <div class="space-y-3 text-xs">
             <div>
                 <label class="text-slate-400 block mb-1">Código de Barril</label>
-                <input type="text" id="barril-codigo" placeholder="ej. K-01" class="w-full bg-slate-900 border border-slate-700 rounded p-2 text-sm font-mono text-amber-400">
+                <input type="text" id="barril-codigo" oninput="validarCodigoBarril()" placeholder="ej. K-01" class="w-full bg-slate-900 border border-slate-700 rounded p-2 text-sm font-mono text-amber-400">
+                <p id="aviso-codigo-barril" class="text-red-400 text-[11px] min-h-[1rem] mt-1"></p>
             </div>
             <div class="grid grid-cols-2 gap-4">
                 <div>
@@ -1625,15 +1627,24 @@ function filtrarBarriles(f) { filtroBarriles = f; renderBarriles(); }
 function renderBarriles() {
     const cont = document.getElementById('grilla-barriles');
     if (!cont) return;
-    const lista = barriles.filter(b => filtroBarriles === 'TODOS' || (gruposFiltro[filtroBarriles] || (() => true))(normEstado(b.estado)));
-    if (!lista.length) { cont.innerHTML = '<p class="text-slate-400 col-span-full text-center py-6">No hay barriles para mostrar en esta categoría.</p>'; return; }
+    const q = claveCodigo((document.getElementById('buscar-barril') || {}).value || '');
+    const lista = barriles.filter(b => (filtroBarriles === 'TODOS' || (gruposFiltro[filtroBarriles] || (() => true))(normEstado(b.estado))) && (!q || claveCodigo(b.codigo).includes(q)));
+    const dups = codigosDuplicados();
+    if (dups.size && !window._avisoDup) {
+        window._avisoDup = true;
+        toast('Hay barriles con el código repetido: ' + [...dups.values()].join(', ') + '. Aparecen marcados en rojo; cambiales el número a uno de ellos.', 'warn');
+    }
+    if (!lista.length) {
+        cont.innerHTML = `<p class="text-slate-400 col-span-full text-center py-6">${q ? 'No hay ningún barril con ese número' + (filtroBarriles !== 'TODOS' ? ' en esta categoría (probá con "Todos")' : '') + '.' : 'No hay barriles para mostrar en esta categoría.'}</p>`;
+        return;
+    }
     cont.innerHTML = lista.map(b => {
         const idx = barriles.indexOf(b);
         const est = etiquetasEstado[normEstado(b.estado)] || { texto: b.estado, clase: 'bg-slate-700 text-slate-300' };
         return `<div class="card p-4 flex flex-col justify-between">
             <div>
                 <div class="flex justify-between items-center border-b border-slate-700 pb-2 mb-2">
-                    <span class="font-mono text-lg font-bold text-amber-400">${esc(b.codigo)}</span>
+                    <span class="font-mono text-lg font-bold text-amber-400">${esc(b.codigo)}${dups.has(claveCodigo(b.codigo)) ? ' <span class="text-[10px] bg-red-500/20 text-red-300 border border-red-500/40 rounded px-1.5 py-0.5 font-sans">⚠ repetido</span>' : ''}</span>
                     <span class="text-xs px-2 py-0.5 rounded font-bold ${est.clase}">${est.texto}</span>
                 </div>
                 <div class="text-xs space-y-1 text-slate-300">
@@ -1658,6 +1669,7 @@ function llenarSelectClientesBarril() {
 }
 
 function toggleCamposEstadoBarril(autocompletar) {
+    validarCodigoBarril();
     const estado = document.getElementById('barril-estado').value;
     const conCerveza = estado === 'lleno_fabrica' || estado === 'entregado_cliente';
     document.getElementById('bloque-datos-cerveza').classList.toggle('hidden', !conCerveza);
@@ -1696,6 +1708,8 @@ function editarBarril(idx) {
 function guardarBarril() {
     const codigo = v('barril-codigo');
     if (!codigo) return alert('Ingrese el código del barril.');
+    const repetido = barriles.find((b, i) => i !== barrilEditandoIdx && claveCodigo(b.codigo) === claveCodigo(codigo));
+    if (repetido) return alert(`Ya existe un barril con el código "${repetido.codigo}" (${(etiquetasEstado[normEstado(repetido.estado)] || {}).texto || repetido.estado}). Cada barril tiene que tener un código único: usá otro número.`);
     const estado = document.getElementById('barril-estado').value;
     const conCerveza = estado === 'lleno_fabrica' || estado === 'entregado_cliente';
     const cl = estado === 'entregado_cliente' ? clientes.find(c => c.id === v('barril-cliente-select')) : null;
@@ -2941,6 +2955,27 @@ function generarListadoBarrilesPDF() {
         <p><b>Total: ${lista.length} ${lista.length === 1 ? 'barril' : 'barriles'}</b> (${esc(resumen)}) · ${fmtNum(litros)} litros de capacidad</p>
         <p style="font-size:10px;color:#64748b">"Días" cuenta desde la ${nombreFecha} hasta hoy.</p>`);
     cerrarListadoBarriles();
+}
+
+
+/* =========================================================
+   12e. BARRILES: búsqueda por número y códigos únicos
+   ========================================================= */
+// "K-01", "k 01" y "K01" se consideran el mismo código
+const claveCodigo = c => normNombre(c).replace(/[^a-z0-9]/g, '');
+function codigosDuplicados() {
+    const cuenta = {}, nombres = {};
+    barriles.forEach(b => { const k = claveCodigo(b.codigo); if (!k) return; cuenta[k] = (cuenta[k] || 0) + 1; nombres[k] = b.codigo; });
+    const dup = new Map();
+    Object.keys(cuenta).forEach(k => { if (cuenta[k] > 1) dup.set(k, nombres[k]); });
+    return dup;
+}
+function validarCodigoBarril() {
+    const aviso = document.getElementById('aviso-codigo-barril');
+    if (!aviso) return;
+    const cod = v('barril-codigo');
+    const otro = cod ? barriles.find((b, i) => i !== barrilEditandoIdx && claveCodigo(b.codigo) === claveCodigo(cod)) : null;
+    aviso.textContent = otro ? `⚠ Ya existe el barril "${otro.codigo}". Usá otro número.` : '';
 }
 
 
